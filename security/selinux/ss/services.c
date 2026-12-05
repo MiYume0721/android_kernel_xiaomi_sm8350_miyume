@@ -2750,6 +2750,54 @@ out:
 	return rc;
 }
 
+static struct ocontext *genfs_find_context(struct genfs *genfs,
+					  const char *path, u16 sclass)
+{
+	struct ocontext *c;
+
+	for (c = genfs->head; c; c = c->next) {
+		if ((!c->v.sclass || sclass == c->v.sclass) &&
+		    !strncmp(c->u.name, path, strlen(c->u.name)))
+			return c;
+	}
+
+	return NULL;
+}
+
+#define VENUS_PRIMARY_DSI "/devices/platform/soc/soc:qcom,dsi-display-primary"
+
+/*
+ * Keep the stock Venus display feature tree for MIUI. Some ROM policies
+ * label the same dynamic_fps attribute under the primary DSI device.
+ * Reuse that policy context only when the stock path has a generic label.
+ */
+static struct ocontext *venus_dynamic_fps_context(struct policydb *policydb,
+		struct genfs *genfs, const char *path, u16 sclass,
+		struct ocontext *c)
+{
+	static const char display_feature[] = "/devices/virtual/mi_display";
+	static const char stock_path[] =
+		"/devices/virtual/mi_display/disp_feature/disp-DSI-0/dynamic_fps";
+	static const char dsi_path[] =
+		VENUS_PRIMARY_DSI "/mi_display/disp-DSI-0/dynamic_fps";
+	struct ocontext *dsi_context;
+
+	if (strcmp(genfs->fstype, "sysfs") || strcmp(path, stock_path) ||
+	    !strncmp(c->u.name, display_feature, sizeof(display_feature) - 1) ||
+	    strcmp(sym_name(policydb, SYM_TYPES, c->context[0].type - 1), "sysfs"))
+		return c;
+
+	dsi_context = genfs_find_context(genfs, dsi_path, sclass);
+	if (!dsi_context ||
+	    strncmp(dsi_context->u.name, VENUS_PRIMARY_DSI,
+		    sizeof(VENUS_PRIMARY_DSI) - 1) ||
+	    strcmp(sym_name(policydb, SYM_TYPES, dsi_context->context[0].type - 1),
+		   "vendor_sysfs_graphics"))
+		return c;
+
+	return dsi_context;
+}
+
 /**
  * __security_genfs_sid - Helper to obtain a SID for a file in a filesystem
  * @fstype: filesystem type
@@ -2771,7 +2819,6 @@ static inline int __security_genfs_sid(struct selinux_state *state,
 {
 	struct policydb *policydb = &state->ss->policydb;
 	struct sidtab *sidtab = state->ss->sidtab;
-	int len;
 	u16 sclass;
 	struct genfs *genfs;
 	struct ocontext *c;
@@ -2792,15 +2839,12 @@ static inline int __security_genfs_sid(struct selinux_state *state,
 	if (!genfs || cmp)
 		return -ENOENT;
 
-	for (c = genfs->head; c; c = c->next) {
-		len = strlen(c->u.name);
-		if ((!c->v.sclass || sclass == c->v.sclass) &&
-		    (strncmp(c->u.name, path, len) == 0))
-			break;
-	}
-
+	c = genfs_find_context(genfs, path, sclass);
 	if (!c)
 		return -ENOENT;
+
+	if (IS_ENABLED(CONFIG_MACH_XIAOMI_VENUS) && orig_sclass == SECCLASS_FILE)
+		c = venus_dynamic_fps_context(policydb, genfs, path, sclass, c);
 
 	return ocontext_to_sid(sidtab, c, 0, sid);
 }
