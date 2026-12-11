@@ -2315,11 +2315,23 @@ static int spi_geni_suspend(struct device *dev)
 	struct spi_master *spi = get_spi_master(dev);
 	struct spi_geni_master *geni_mas = spi_master_get_devdata(spi);
 
+	/*
+	 * Never abort the whole system suspend just because this controller
+	 * is still runtime-active. Force it down instead and swallow the
+	 * error: a Geni SPI master that cannot be torn down must not make
+	 * the entire platform fail to enter suspend. The old code returned
+	 * -EBUSY here, which broke deep sleep on venus.
+	 */
 	if (!pm_runtime_status_suspended(dev)) {
 		GENI_SE_ERR(geni_mas->ipc, true, dev,
-			":%s: runtime PM is active\n", __func__);
-		ret = -EBUSY;
-		return ret;
+			":%s: runtime PM active, forcing suspend\n", __func__);
+		ret = pm_runtime_force_suspend(dev);
+		if (ret) {
+			GENI_SE_ERR(geni_mas->ipc, true, dev,
+				":%s: force_suspend failed %d, ignored\n",
+				__func__, ret);
+			ret = 0;
+		}
 	}
 
 	GENI_SE_ERR(geni_mas->ipc, true, dev, ":%s: End\n", __func__);
