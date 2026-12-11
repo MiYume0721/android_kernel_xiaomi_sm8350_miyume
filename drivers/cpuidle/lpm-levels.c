@@ -62,6 +62,15 @@ module_param_named(lpm_prediction, lpm_prediction, bool, 0664);
 static bool lpm_ipi_prediction = true;
 module_param_named(lpm_ipi_prediction, lpm_ipi_prediction, bool, 0664);
 
+/*
+ * Verbose per-cluster tracing of the idle/suspend level selection path.
+ * Off by default: the trace is emitted on every non-idle cluster_prepare()
+ * call, which is far too chatty to leave enabled.
+ * Enable with: echo Y > /sys/module/lpm_levels/parameters/lpm_levels_debug
+ */
+static bool lpm_levels_debug;
+module_param_named(lpm_levels_debug, lpm_levels_debug, bool, 0644);
+
 struct lpm_history {
 	uint32_t resi[MAXSAMPLES];
 	int mode[MAXSAMPLES];
@@ -1091,6 +1100,11 @@ static void cluster_prepare(struct lpm_cluster *cluster,
 	if (!cluster)
 		return;
 
+	if (!from_idle && lpm_levels_debug)
+		pr_info("LPMDBG: %s child_idx=%d min_child=%d nlevels=%d\n",
+			cluster->cluster_name, child_idx,
+			cluster->min_child_level, cluster->nlevels);
+
 	if (cluster->min_child_level > child_idx)
 		return;
 
@@ -1114,10 +1128,20 @@ static void cluster_prepare(struct lpm_cluster *cluster,
 	 */
 
 	if (!cpumask_equal(&cluster->num_children_in_sync,
-				&cluster->child_cpus))
+				&cluster->child_cpus)) {
+		if (!from_idle && lpm_levels_debug)
+			pr_info("LPMDBG: %s NOT_SYNC have=%*pbl need=%*pbl\n",
+				cluster->cluster_name,
+				cpumask_pr_args(&cluster->num_children_in_sync),
+				cpumask_pr_args(&cluster->child_cpus));
 		goto failed;
+	}
 
 	i = cluster_select(cluster, from_idle, &predicted);
+	if (!from_idle && lpm_levels_debug)
+		pr_info("LPMDBG: %s select=%d default=%d predicted=%d\n",
+			cluster->cluster_name, i,
+			cluster->default_level, predicted);
 
 	if (((i < 0) || (i == cluster->default_level))
 				&& predicted && from_idle) {
