@@ -2306,36 +2306,42 @@ exit_rt_resume:
 
 static int spi_geni_resume(struct device *dev)
 {
-	return 0;
+	/*
+	 * Must pair with spi_geni_suspend(): pm_runtime_force_suspend()
+	 * disables runtime PM, and only pm_runtime_force_resume() re-enables
+	 * it. Without this the controller stays runtime-PM-disabled after the
+	 * first system suspend and every later transfer fails with -EACCES
+	 * ("failed to prepare transfer hardware: -13"), which on venus takes
+	 * the touch controller (fts) down with it.
+	 */
+	return pm_runtime_force_resume(dev);
 }
 
 static int spi_geni_suspend(struct device *dev)
 {
-	int ret = 0;
 	struct spi_master *spi = get_spi_master(dev);
 	struct spi_geni_master *geni_mas = spi_master_get_devdata(spi);
 
 	/*
-	 * Never abort the whole system suspend just because this controller
-	 * is still runtime-active. Force it down instead and swallow the
-	 * error: a Geni SPI master that cannot be torn down must not make
-	 * the entire platform fail to enter suspend. The old code returned
-	 * -EBUSY here, which broke deep sleep on venus.
+	 * Do not return -EBUSY here when the controller is still
+	 * runtime-resumed: as a system-sleep callback, failing would abort
+	 * suspend for the whole platform, not just this device.
+	 *
+	 * pm_runtime_force_suspend() handles both cases correctly and is
+	 * undone by spi_geni_resume() above.
 	 */
 	if (!pm_runtime_status_suspended(dev)) {
-		GENI_SE_ERR(geni_mas->ipc, true, dev,
-			":%s: runtime PM active, forcing suspend\n", __func__);
-		ret = pm_runtime_force_suspend(dev);
+		int ret = pm_runtime_force_suspend(dev);
+
 		if (ret) {
 			GENI_SE_ERR(geni_mas->ipc, true, dev,
 				":%s: force_suspend failed %d, ignored\n",
 				__func__, ret);
-			ret = 0;
 		}
 	}
 
 	GENI_SE_ERR(geni_mas->ipc, true, dev, ":%s: End\n", __func__);
-	return ret;
+	return 0;
 }
 #else
 static int spi_geni_runtime_suspend(struct device *dev)
