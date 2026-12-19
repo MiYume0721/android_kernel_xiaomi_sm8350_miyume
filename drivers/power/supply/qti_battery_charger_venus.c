@@ -8,6 +8,9 @@
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/device.h>
+#include <linux/kobject.h>
+#include <linux/fs.h>
+#include <linux/kernfs.h>
 #include <linux/firmware.h>
 #include <linux/jiffies.h>
 #include <linux/module.h>
@@ -5262,6 +5265,47 @@ static int fb_notifier_callback(struct notifier_block *nb,
 	return NOTIFY_OK;
 }
 
+/*
+ * Lineage Health (vendor.lineage.health) 通过 /sys/class/qcom-battery/input_suspend
+ * 实现充电控制，需要以 system uid 写该节点。
+ * vendor 的 init.target.rc 在 on boot 里会 chown system:system + chmod 0660，
+ * 但 EvoX 12.5 起该动作早于 charger 驱动 probe（本驱动 probe 在 6s 左右），
+ * 权限设置会落空，导致 IChargingControl 服务注册不出来、
+ * system_server 一直等它、开机卡在 bootanim。
+ * sysfs 不允许 world-writable（fs/sysfs/group.c 会把 mode 强行 & 0664），
+ * 所以这里在 class_register 之后直接把该节点 chown 成 system(1000)。
+ */
+static void battery_chg_fix_input_suspend_owner(struct battery_chg_dev *bcdev)
+{
+	struct kset *kset;
+	struct kernfs_node *kn;
+	struct iattr iattr;
+
+	if (!bcdev->battery_class.p)
+		return;
+
+	/*
+	 * subsys_private 的第一个成员就是 kset subsys，
+	 * 所以直接强转就能拿到 class 目录对应的 kobject / kernfs_node。
+	 */
+	kset = (struct kset *)bcdev->battery_class.p;
+	if (!kset->kobj.sd)
+		return;
+
+	kn = kernfs_find_and_get(kset->kobj.sd, "input_suspend");
+	if (!kn) {
+		pr_info("fix_input_suspend: node not found\n");
+		return;
+	}
+
+	memset(&iattr, 0, sizeof(iattr));
+	iattr.ia_valid = ATTR_UID | ATTR_GID;
+	iattr.ia_uid = KUIDT_INIT(1000);
+	iattr.ia_gid = KGIDT_INIT(1000);
+	pr_info("fix_input_suspend: setattr rc=%d\n", kernfs_setattr(kn, &iattr));
+	kernfs_put(kn);
+}
+
 static int battery_chg_probe(struct platform_device *pdev)
 {
 	struct battery_chg_dev *bcdev;
@@ -5384,6 +5428,7 @@ static int battery_chg_probe(struct platform_device *pdev)
 		dev_err(dev, "Failed to create battery_class rc=%d\n", rc);
 		goto error;
 	}
+	battery_chg_fix_input_suspend_owner(bcdev);
 
 	battery_chg_add_debugfs(bcdev);
 	battery_chg_notify_enable(bcdev);
