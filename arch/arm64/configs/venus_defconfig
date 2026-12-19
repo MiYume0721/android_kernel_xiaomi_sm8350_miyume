@@ -981,3 +981,13 @@ CONFIG_CFI_CLANG=y
 CONFIG_SHADOW_CALL_STACK=y
 CONFIG_ARM64_SW_TTBRO_PAN=y
 CONFIG_CFI_PERMISSIVE=y
+
+#
+# --- ptrace-based Zygisk injection (NyaZygisk) ---
+# NyaZygisk attaches to zygote with ptrace and writes the injection stub
+# through /proc/<pid>/mem. Without CHECKPOINT_RESTORE that write is refused
+# even for root, so injection fails while the monitor process still starts
+# (the module then reports "NyaZygisk 64-bit: NO"). Zygisk Next does not
+# need it because it hooks the zygote exec path instead.
+CONFIG_CHECKPOINT_RESTORE=y
+CONFIG_PID_NS=y
