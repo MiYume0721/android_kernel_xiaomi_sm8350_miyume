@@ -580,6 +580,50 @@ EXPORT_SYMBOL(utf8nlen);
  *
  * Returns -1 on error, 0 on success.
  */
+/*
+ * Reject file names that contain Default_Ignorable_Code_Point characters
+ * (zero-width space U+200B, ZWNJ, ZWJ, BOM, ...).
+ *
+ * The upstream normalisation forms (NFDI / NFDICF) silently drop these code
+ * points, which is exactly what lets a caller smuggle "Android<ZWSP>data"
+ * past the userspace FUSE daemon (it does ASCII-only comparison) while the
+ * kernel still resolves the real "Android/data" directory.  Refusing such
+ * names here keeps kernel and userspace agreeing on what a path is.
+ *
+ * Only characters whose decomposition is the empty string are rejected, so
+ * ordinary combining characters (e.g. "U" + combining diaeresis) still work.
+ */
+static bool utf8_has_ignorable(const struct utf8data *data, const char *s,
+                               size_t len)
+{
+	const utf8leaf_t *leaf;
+	const char *end;
+
+	if (!data || !s || !len)
+		return false;
+
+	/* Skip a leading UTF-8 continuation byte, matching utf8ncursor(). */
+	if ((*s & 0xC0) == 0x80)
+		return false;
+
+	end = s + len;
+	while (s < end) {
+		size_t clen = utf8clen(s);
+
+		if (!clen || s + clen > end)
+			break;
+
+		leaf = utf8nlookup(data, NULL, s, len);
+		if (leaf && LEAF_CCC(leaf) == DECOMPOSE && LEAF_STR(leaf)[0] == '\0')
+			return true;
+
+		s += clen;
+		len -= clen;
+	}
+
+	return false;
+}
+
 int utf8ncursor(struct utf8cursor *u8c, const struct utf8data *data,
 		const char *s, size_t len)
 {
@@ -601,6 +645,9 @@ int utf8ncursor(struct utf8cursor *u8c, const struct utf8data *data,
 		return -1;
 	/* The first byte of s may not be an utf8 continuation. */
 	if (len > 0 && (*s & 0xC0) == 0x80)
+		return -1;
+	/* Reject names carrying zero-width / default-ignorable code points. */
+	if (utf8_has_ignorable(data, s, len))
 		return -1;
 	return 0;
 }
