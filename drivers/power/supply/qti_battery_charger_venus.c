@@ -1584,6 +1584,18 @@ static u32 battery_chg_read_xm_prop(struct battery_chg_dev *bcdev,
 	return pst->prop[prop_id];
 }
 
+/*
+ * 第三方 PD 充电器无法通过小米 batterysecret 的加密认证，
+ * XM_PROP_PD_VERIFED 恒为 0，导致 quick_charge_type 只能停在
+ * QUICK_CHARGE_FAST。这里提供一个运行时旁路开关，默认开启，
+ * 让 PD/PPS 充电器按已认证处理。
+ *
+ * 写入 /sys/class/qcom-battery/xm_pd_bypass
+ *   1 = 旁路认证（默认）
+ *   0 = 恢复原厂行为
+ */
+static bool xm_pd_bypass = true;
+
 static void battery_chg_get_xiaomi_pps_status(struct battery_chg_dev *bcdev,
 			struct xiaomi_pps_status *status)
 {
@@ -1593,6 +1605,8 @@ static void battery_chg_get_xiaomi_pps_status(struct battery_chg_dev *bcdev,
 	status->real_charger_type = battery_chg_get_real_usb_type(bcdev);
 	status->pd_verified = battery_chg_read_xm_prop(bcdev, xm_pst,
 			XM_PROP_PD_VERIFED);
+	if (xm_pd_bypass)
+		status->pd_verified = 1;
 	status->apdo_max = battery_chg_read_xm_prop(bcdev, xm_pst,
 			XM_PROP_APDO_MAX);
 	status->adapter_id = battery_chg_read_xm_prop(bcdev, xm_pst,
@@ -4661,6 +4675,27 @@ static ssize_t pd_verifed_show(struct class *c,
 }
 static CLASS_ATTR_RW(pd_verifed);
 
+static ssize_t xm_pd_bypass_show(struct class *c,
+		struct class_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", xm_pd_bypass ? 1 : 0);
+}
+
+static ssize_t xm_pd_bypass_store(struct class *c,
+		struct class_attribute *attr, const char *buf, size_t count)
+{
+	unsigned int val = 0;
+
+	if (kstrtouint(buf, 0, &val))
+		return -EINVAL;
+
+	xm_pd_bypass = !!val;
+	pr_info("xm_pd_bypass: set to %d\n", xm_pd_bypass);
+	return count;
+}
+
+static CLASS_ATTR_RW(xm_pd_bypass);
+
 static ssize_t pdo2_show(struct class *c,
 					struct class_attribute *attr, char *buf)
 {
@@ -4981,6 +5016,7 @@ static struct attribute *battery_class_attrs[] = {
 	&class_attr_adapter_id.attr,
 	&class_attr_adapter_svid.attr,
 	&class_attr_pd_verifed.attr,
+	&class_attr_xm_pd_bypass.attr,
 	&class_attr_pdo2.attr,
 	&class_attr_restrict_chg.attr,
 	&class_attr_restrict_cur.attr,
