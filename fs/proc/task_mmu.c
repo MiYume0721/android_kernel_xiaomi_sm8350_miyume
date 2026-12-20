@@ -959,6 +959,7 @@ static int show_smap(struct seq_file *m, void *v)
 			if (arch_pkeys_enabled())
 				seq_printf(m, "ProtectionKey:  %8u\n", vma_pkey(vma));
 			seq_puts(m, "VmFlags: mr mw me\n");
+			m_cache_vma(m, vma);
 			return 0;
 		}
 	}
