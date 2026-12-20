@@ -163,7 +163,7 @@ static suspend_state_t decode_suspend_state(const char *buf, size_t n)
 	return PM_SUSPEND_ON;
 }
 
-static ssize_t mem_sleep_store(struct kobject *kobj, struct kobj_attribute *attr,
+static ssize_t __maybe_unused mem_sleep_store(struct kobject *kobj, struct kobj_attribute *attr,
 			       const char *buf, size_t n)
 {
 	suspend_state_t state;
@@ -189,7 +189,7 @@ static ssize_t mem_sleep_store(struct kobject *kobj, struct kobj_attribute *attr
 	return error ? error : n;
 }
 
-power_attr(mem_sleep);
+power_attr_ro(mem_sleep);
 #endif /* CONFIG_SUSPEND */
 
 #ifdef CONFIG_PM_SLEEP_DEBUG
@@ -480,7 +480,7 @@ static ssize_t pm_wakeup_irq_show(struct kobject *kobj,
 
 power_attr_ro(pm_wakeup_irq);
 
-bool pm_debug_messages_on __read_mostly;
+bool pm_debug_messages_on __read_mostly = true;
 
 static ssize_t pm_debug_messages_show(struct kobject *kobj,
 				      struct kobj_attribute *attr, char *buf)
