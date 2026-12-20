@@ -349,6 +349,10 @@ struct aw8697 {
 	unsigned char wk_lock_flag;
 
 	int state;
+	/* FF_GAIN guard: highest amplitude accepted so far. Only grows, so
+	 * a stale HAL replay of an old low value cannot drag it down. */
+	u16 gain_base;
+	bool gain_guard_enabled;
 	int duration;
 	int amplitude;
 	int index;

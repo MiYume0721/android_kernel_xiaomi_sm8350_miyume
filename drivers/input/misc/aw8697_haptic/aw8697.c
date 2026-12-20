@@ -1454,14 +1454,36 @@ static int16_t aw8697_haptic_effect_strength(struct aw8697 *aw8697)
 	pr_debug("%s: aw8697->play.vmax_mv =0x%x\n", __func__, aw8697->play.vmax_mv);
 	if (aw8697->ff_gain_valid) {
 		unsigned char bst_vol;
+		u16 gain = aw8697->new_gain;
 
-		aw8697->level =
-			aw8697_haptic_ff_gain_to_level(aw8697->new_gain);
-		bst_vol = aw8697_haptic_ff_gain_to_bst_vol(aw8697->new_gain);
+		/*
+		 * FF_GAIN guard, second site.
+		 *
+		 * This is the path actually taken when an effect is played:
+		 * once ff_gain_valid is set, every playback recomputes level
+		 * from new_gain here, bypassing set_gain() entirely. Applying
+		 * the guard only in set_gain() left the stale value winning.
+		 *
+		 * If the recorded gain is below what we already accepted, this
+		 * is the HAL replaying its cached amplitude: use gain_base
+		 * instead so the amplitude cannot be dragged down and stuck.
+		 */
+		if (aw8697->gain_guard_enabled && aw8697->gain_base &&
+		    gain < aw8697->gain_base) {
+			pr_info("%s: clamp stale ff_gain 0x%x -> 0x%x\n",
+				__func__, gain, aw8697->gain_base);
+			gain = aw8697->gain_base;
+			aw8697->new_gain = gain;
+		} else if (gain > aw8697->gain_base) {
+			aw8697->gain_base = gain;
+		}
+
+		aw8697->level = aw8697_haptic_ff_gain_to_level(gain);
+		bst_vol = aw8697_haptic_ff_gain_to_bst_vol(gain);
 		aw8697->vmax = bst_vol;
 		aw8697_haptic_set_bst_vol(aw8697, bst_vol);
 		pr_info("%s: ff_gain=0x%x level=0x%x bst=0x%x\n", __func__,
-			aw8697->new_gain, aw8697->level, bst_vol);
+			gain, aw8697->level, bst_vol);
 		return 0;
 	}
 #if 0
@@ -2495,6 +2517,10 @@ static int aw8697_haptic_init(struct aw8697 *aw8697)
 	unsigned char bemf_config = 0;
 
 	pr_info("%s enter\n", __func__);
+	/* FF_GAIN guard defaults on; toggled via sysfs gain_guard */
+	aw8697->gain_guard_enabled = true;
+	aw8697->gain_base = 0;
+
 	ret = misc_register(&aw8697_haptic_misc);
 	if (ret) {
 		dev_err(aw8697->dev, "%s: misc fail: %d\n", __func__, ret);
@@ -3307,8 +3333,31 @@ static void set_gain(struct work_struct * work)
 	int comp_gain = 0;
 	pr_debug("%s enter set_gain queue work\n", __func__);
 
+	/*
+	 * FF_GAIN guard
+	 *
+	 * The haptics HAL replays its cached amplitude as EV_FF/FF_GAIN when it
+	 * plays HARDWARE_FEEDBACK / TOUCH effects, which carry no amplitude of
+	 * their own. Taking it verbatim let a single 25% request from any app
+	 * drag every later touch feedback down to 25% until something else
+	 * happened to raise it.
+	 *
+	 * A genuine change arrives while an effect is being played, so
+	 * aw8697->state is non-zero. A bare decrease while idle is the HAL
+	 * echoing a stale value: ignore it. gain_base only grows, so even a
+	 * value that slips through gets corrected by the next higher request.
+	 */
+	if (aw8697->gain_guard_enabled && aw8697->state == 0 &&
+	    aw8697->gain_base && aw8697->new_gain < aw8697->gain_base) {
+		pr_info("%s: ignore stale ff_gain 0x%x, keep 0x%x\n",
+			__func__, aw8697->new_gain, aw8697->gain_base);
+		return;
+	}
+
 	aw8697->level = aw8697_haptic_ff_gain_to_level(aw8697->new_gain);
 	aw8697->vmax = aw8697_haptic_ff_gain_to_bst_vol(aw8697->new_gain);
+	if (aw8697->new_gain > aw8697->gain_base)
+		aw8697->gain_base = aw8697->new_gain;
 	aw8697_haptic_set_bst_vol(aw8697, aw8697->vmax);
 
 	if ((aw8697->activate_mode == AW8697_HAPTIC_ACTIVATE_RAM_LOOP_MODE) &&
@@ -4727,6 +4776,34 @@ static DEVICE_ATTR(vmax, S_IWUSR | S_IRUGO, aw8697_vmax_show,
 		   aw8697_vmax_store);
 static DEVICE_ATTR(gain, S_IWUSR | S_IRUGO, aw8697_gain_show,
 		   aw8697_gain_store);
+
+static ssize_t aw8697_gain_guard_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	struct aw8697 *aw8697 = dev_get_drvdata(dev);
+
+	return snprintf(buf, PAGE_SIZE, "%d\n", aw8697->gain_guard_enabled);
+}
+
+static ssize_t aw8697_gain_guard_store(struct device *dev,
+				       struct device_attribute *attr,
+				       const char *buf, size_t count)
+{
+	struct aw8697 *aw8697 = dev_get_drvdata(dev);
+	unsigned int val = 0;
+	int rc;
+
+	rc = kstrtouint(buf, 0, &val);
+	if (rc < 0)
+		return count;
+
+	aw8697->gain_guard_enabled = !!val;
+	pr_info("%s: gain_guard = %d\n", __func__, aw8697->gain_guard_enabled);
+	return count;
+}
+
+static DEVICE_ATTR(gain_guard, S_IWUSR | S_IRUGO, aw8697_gain_guard_show,
+		   aw8697_gain_guard_store);
 static DEVICE_ATTR(seq, S_IWUSR | S_IRUGO, aw8697_seq_show, aw8697_seq_store);
 static DEVICE_ATTR(loop, S_IWUSR | S_IRUGO, aw8697_loop_show,
 		   aw8697_loop_store);
@@ -4785,6 +4862,7 @@ static struct attribute *aw8697_vibrator_attributes[] = {
 	&dev_attr_index.attr,
 	&dev_attr_vmax.attr,
 	&dev_attr_gain.attr,
+	&dev_attr_gain_guard.attr,
 	&dev_attr_seq.attr,
 	&dev_attr_loop.attr,
 	&dev_attr_rtp.attr,
